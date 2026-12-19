@@ -220,6 +220,13 @@
   .up-state.ok { color: var(--ok); }
   .steps { margin: 0; padding-left: 1.4em; display: grid; gap: 8px; }
   .steps .hint { display: block; font-size: 12px; color: var(--muted); }
+  .ota-h { margin: 14px 0 6px; font-size: 16px; }
+  #otaStart { display: block; width: 100%; padding: 12px 14px; }
+  .ota-file { display: block; margin-top: 8px; text-align: center; cursor: pointer; font-weight: 600;
+              border: 1px solid var(--line); background: var(--card); border-radius: 8px; padding: 12px 14px; }
+  .ota-file[aria-disabled="true"] { opacity: .5; pointer-events: none; }
+  .ota-prog { display: grid; gap: 4px; margin-top: 10px; font-size: 14px; }
+  .ota-prog progress { width: 100%; height: 14px; accent-color: var(--accent); }
   .trouble { margin-top: 12px; font-size: 14px; }
   .trouble summary { cursor: pointer; font-weight: 600; }
   .trouble ul { margin: 8px 0 0; padding-left: 1.2em; display: grid; gap: 6px; }
@@ -334,13 +341,22 @@
       <div class="vers">
         <div><span>本体（接続中）</span><b id="upBoardH">-</b></div>
       </div>
-      <p class="note">HOFF01（専用基板）は、XIAO 用のファイル（.uf2）では書き込めません。基板の J3 に USB シリアル変換をつなぎ、パソコンの Arduino IDE で書き込みます。設定・基準姿勢は消えません。</p>
+      <h3 class="ota-h">Bluetooth で書き込む</h3>
+      <p class="up-state" id="otaInfo"></p>
+      <button class="primary wide" id="otaStart" disabled>配布中のプログラムを書き込む</button>
+      <label class="button wide ota-file" id="otaFileLabel">ファイル（.bin）を選んで書き込む<input type="file" id="otaFile" accept=".bin" hidden></label>
+      <div class="ota-prog" id="otaProg" hidden><progress id="otaBar" max="100" value="0"></progress><span id="otaText"></span></div>
+      <p class="note">本体の<b>電源を入れてから 3 分以内</b>に始めてください（近くの人が勝手に書き込めないようにするため）。書き込みは 1 分ほどかかり、その間サーボはセンターで止まります。終わると本体が再起動して、自動でつなぎ直します。途中で切れても、前のプログラムのまま起動します。設定・基準姿勢は消えません。</p>
+      <details class="trouble">
+        <summary>J3 から書き込む（Bluetooth で書き込めない古いプログラムのとき、起動しなくなったとき）</summary>
+      <p class="note">XIAO 用のファイル（.uf2）では書き込めません。基板の J3 に USB シリアル変換をつなぎ、パソコンの Arduino IDE で書き込みます。</p>
       <ol class="steps">
         <li>J3 の <b>TX・RX・G</b> を USB シリアル変換の <b>RX・TX・GND</b> につなぎます（TX と RX は入れ違い）。</li>
         <li>J3 の <b>BT と G をつないだまま</b>、受信機（J1）から電源を入れます。<span class="hint">書き込みを待つ状態で起動します。</span></li>
         <li>Arduino IDE で <b>HOFF01.ino</b> を開き、ボード「ESP32H2 Dev Module」とポートを選んで書き込みます。</li>
         <li>BT と G を外して電源を入れ直し、このページで「接続」を押して版を確かめます。</li>
       </ol>
+      </details>
     </div>
 
     <div class="card" id="upXiaoSteps">

@@ -5,7 +5,7 @@
 // =====================================================================
 
 // 画面の版。ファイルを変えたら上げる (sw.js の CACHE も合わせて上げる)
-const APP_VERSION = '2.11';
+const APP_VERSION = '2.12';
 
 const uuid = n => `a7c3${n}-5b1e-4d6a-9f2e-3c8b1d0e7a51`;
 const SERVICE = uuid('0000');
@@ -122,7 +122,192 @@ function updateFwUI() {
 
   $('fwNotice').hidden = !newer || !$('update').hidden;
   if (latestFw) $('fwNoticeVer').textContent = `v${latestFw.version}`;
+  if (typeof updateOtaUI === 'function') updateOtaUI();
 }
+
+// ---- HOFF01: Bluetooth で書き込む (OTA) ----
+// 本体の 0050 (命令) / 0051 (データ) / 0052 (状態) を使う。配布中のファイルは web/firmware/hoff01.json に書いてある
+const OTA_CTRL_UUID   = uuid('0050');
+const OTA_DATA_UUID   = uuid('0051');
+const OTA_STATUS_UUID = uuid('0052');
+let hoffFw = null;      // { date, file, size }
+let otaBusy = false;
+const OTA_ERR = {
+  1: '本体の電源を入れてから 3 分を過ぎました。本体の電源を入れ直して、3 分以内にもう一度押してください。',
+  2: '本体が書き込みを始められませんでした（ファイルが大きすぎる、など）。',
+  3: '本体のフラッシュに書けませんでした。',
+  4: 'データが最後まで届きませんでした。',
+  5: 'ファイルの中身が正しくありませんでした（壊れている、または HOFF01 用ではない）。前のプログラムのままです。',
+  6: 'データが届かなくなったので、本体が書き込みをやめました。',
+  7: '途中で接続が切れました。前のプログラムのままです。',
+  8: '書き込みをやめました。',
+};
+function parseOta(dv) {
+  return { state: dv.getUint8(0), err: dv.getUint8(1), mtu: dv.getUint16(2, true),
+           received: dv.getUint32(4, true), size: dv.getUint32(8, true), left: dv.getUint16(12, true) };
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+async function loadHoffFirmware() {
+  try {
+    const r = await fetch('firmware/hoff01.json', { cache: 'no-store' });
+    if (r.ok) hoffFw = await r.json();
+  } catch {}
+  updateOtaUI();
+}
+
+function updateOtaUI() {
+  const has = isConnected() && !!chars.otaCtrl && !!chars.otaData && !!chars.otaStatus;
+  const info = $('otaInfo');
+  if (otaBusy) return;
+  if (!isConnected()) info.textContent = '「接続」を押すと書き込めます。';
+  else if (!has) info.textContent = 'この本体のプログラムは Bluetooth での書き込みに対応していません。一度だけ、下の「J3 から書き込む」で新しいプログラムを書き込んでください。';
+  else info.textContent = hoffFw ? `配布中のプログラム: ${hoffFw.date} 版` : '配布中のプログラムを読み込めませんでした（インターネットにつないで開き直してください）。ファイルを選んで書き込むことはできます。';
+  info.className = 'up-state';
+  $('otaStart').disabled = !has || !hoffFw;
+  $('otaFileLabel').setAttribute('aria-disabled', String(!has));
+  $('otaFile').disabled = !has;
+}
+
+// 長い処理を GATT の順番待ちに入れる (時間切れにしない)
+function enqueueLong(fn) {
+  return new Promise((resolve, reject) => {
+    queue = queue.then(() => fn().then(resolve, reject)).catch(() => {});
+  });
+}
+
+async function otaWriteData(pk) {
+  for (let tries = 0; ; tries++) {
+    try {
+      if (chars.otaData.writeValueWithoutResponse) await chars.otaData.writeValueWithoutResponse(pk);
+      else await chars.otaData.writeValue(pk);
+      return;
+    } catch (e) {
+      if (tries >= 8 || !isConnected()) throw e;
+      await sleep(30);
+    }
+  }
+}
+
+function otaProgress(text, ratio) {
+  $('otaProg').hidden = false;
+  $('otaText').textContent = text;
+  if (ratio != null) $('otaBar').value = Math.round(ratio * 100);
+}
+
+async function otaRun(buf, label) {
+  const u8 = new Uint8Array(buf);
+  // ESP32 のプログラムは先頭が 0xE9。12 バイト目からがチップの番号 (ESP32-H2 = 16)
+  if (u8.length < 32 || u8[0] !== 0xE9) { showToast('ESP32 のプログラム（.bin）ではありません', 'ng'); return; }
+  if ((u8[12] | (u8[13] << 8)) !== 16) { showToast('ESP32-H2（HOFF01）用のプログラムではありません', 'ng'); return; }
+  if (!confirm(`${label} を本体に書き込みます。よろしいですか？\n（1 分ほどかかります。その間サーボはセンターで止まります）`)) return;
+
+  otaBusy = true;
+  setEnabled(false);
+  $('otaStart').disabled = true;
+  $('otaFileLabel').setAttribute('aria-disabled', 'true');
+  $('otaInfo').textContent = '書き込み中です。このページを閉じたり、本体の電源を切ったりしないでください。';
+  $('otaInfo').className = 'up-state new';
+  otaProgress('準備中…', 0);
+  let ok = false;
+  try {
+    await enqueueLong(async () => {
+      let st = parseOta(await chars.otaStatus.readValue());
+      if (st.left === 0) throw new Error(OTA_ERR[1]);
+      const begin = new DataView(new ArrayBuffer(5));
+      begin.setUint8(0, 1);
+      begin.setUint32(1, u8.length, true);
+      await chars.otaCtrl.writeValueWithResponse(begin.buffer);
+      // 本体が書き込みの準備をするのを待つ
+      for (let i = 0; i < 50; i++) {
+        st = parseOta(await chars.otaStatus.readValue());
+        if (st.state === 1 || st.state === 4) break;
+        await sleep(100);
+      }
+      if (st.state === 4) throw new Error(OTA_ERR[st.err] || `失敗しました（理由 ${st.err}）`);
+      if (st.state !== 1) throw new Error('本体が書き込みを始めませんでした。');
+      const chunk = Math.min(244, Math.max(23, st.mtu) - 3) - 4;   // 1 回に送るデータの量 (先頭 4 バイトは位置)
+      const WINDOW = 24;     // 返事を待たずに続けて送る数
+      const t0 = performance.now();
+      let off = 0;
+      while (off < u8.length) {
+        let sent = off;
+        for (let i = 0; i < WINDOW && sent < u8.length; i++) {
+          const n = Math.min(chunk, u8.length - sent);
+          const pk = new Uint8Array(4 + n);
+          new DataView(pk.buffer).setUint32(0, sent, true);
+          pk.set(u8.subarray(sent, sent + n), 4);
+          await otaWriteData(pk);
+          sent += n;
+        }
+        // 本体が書き終わるのを待つ。進まなくなったら、本体が受け取ったところから送り直す
+        let last = -1, same = 0;
+        for (;;) {
+          st = parseOta(await chars.otaStatus.readValue());
+          if (st.state === 4) throw new Error(OTA_ERR[st.err] || `失敗しました（理由 ${st.err}）`);
+          if (st.received >= sent) break;
+          if (st.received === last) { if (++same >= 4) break; } else { same = 0; last = st.received; }
+          await sleep(20);
+        }
+        off = st.received;
+        const sec = (performance.now() - t0) / 1000;
+        const kbps = off / 1024 / Math.max(sec, 0.1);
+        const rest = kbps > 0 ? Math.round((u8.length - off) / 1024 / kbps) : 0;
+        otaProgress(`${Math.floor(off / 1024)} / ${Math.floor(u8.length / 1024)} KB（${kbps.toFixed(1)} KB/秒、あと約 ${rest} 秒）`, off / u8.length);
+      }
+      otaProgress('本体が中身を確かめています…', 1);
+      expectDisconnect(30000);   // 確かめたら本体が再起動するので、つなぎ直す
+      await chars.otaCtrl.writeValueWithResponse(new Uint8Array([2]));
+      for (let i = 0; i < 100; i++) {
+        st = parseOta(await chars.otaStatus.readValue());
+        if (st.state === 3 || st.state === 4) break;
+        await sleep(100);
+      }
+      if (st.state === 4) throw new Error(OTA_ERR[st.err] || `失敗しました（理由 ${st.err}）`);
+      if (st.state !== 3) throw new Error('本体から完了の知らせがありませんでした。');
+      ok = true;
+    });
+  } catch (e) {
+    expectDisconnect(0);
+    otaBusy = false;
+    otaProgress('失敗しました', null);
+    $('otaInfo').textContent = errText(e);
+    $('otaInfo').className = 'up-state new';
+    showToast('書き込めませんでした', 'ng');
+    if (isConnected()) {
+      setEnabled(true);
+      try { await enqueueOp(() => chars.otaCtrl.writeValueWithResponse(new Uint8Array([3]))); } catch {}
+    }
+    $('otaStart').disabled = !hoffFw || !isConnected();
+    $('otaFileLabel').setAttribute('aria-disabled', String(!isConnected()));
+    return;
+  }
+  otaBusy = false;
+  if (ok) {
+    otaProgress('完了しました。本体が再起動しています…', 1);
+    $('otaInfo').textContent = '✓ 書き込みました。本体が再起動したら自動でつなぎ直します。';
+    $('otaInfo').className = 'up-state ok';
+    showToast('書き込みました');
+  }
+}
+
+$('otaStart').addEventListener('click', async () => {
+  if (!hoffFw) return;
+  try {
+    otaProgress('ファイルを読み込んでいます…', 0);
+    const r = await fetch(`firmware/${hoffFw.file}`, { cache: 'no-store' });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    await otaRun(await r.arrayBuffer(), `配布中のプログラム（${hoffFw.date} 版）`);
+  } catch (e) {
+    showToast('ファイルを読み込めませんでした: ' + errText(e), 'ng');
+  }
+});
+$('otaFile').addEventListener('change', async () => {
+  const f = $('otaFile').files[0];
+  $('otaFile').value = '';
+  if (f) await otaRun(await f.arrayBuffer(), f.name);
+});
+loadHoffFirmware();
 let device = null;
 const chars = {};
 
@@ -474,6 +659,10 @@ async function connect(dev) {
     chars.logData   = await getOptional(service, LOG_DATA_UUID);
     chars.logEnable = await getOptional(service, LOG_ENABLE_UUID);
     chars.ledTiltOff = await getOptional(service, LED_TILT_OFF_UUID);
+    chars.otaCtrl   = await getOptional(service, OTA_CTRL_UUID);
+    chars.otaData   = await getOptional(service, OTA_DATA_UUID);
+    chars.otaStatus = await getOptional(service, OTA_STATUS_UUID);
+    updateFwUI();
     // デバッグモニター (古いファームウェアには無い)
     at('デバッグモニター');
     chars.debug = await getOptional(service, DEBUG_UUID);
