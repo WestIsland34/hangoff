@@ -23,6 +23,7 @@ const bb = {
   xfer: null,         // 転送中の情報
   probeResolve: null,
   flip: false,
+  enableBusy: false,  // ON / OFF を書き込み中
 };
 let viewer = null;
 
@@ -47,10 +48,18 @@ function bbUpdateUI() {
   } else if (!chars.logCtrl) {
     badge.textContent = '未対応'; badge.className = 'badge';
     $('bbNote').textContent = '本体のプログラムが古いため記録できません。最新の HangOff.ino を書き込んでください。';
+  } else if (bbIsOff()) {
+    badge.textContent = 'OFF'; badge.className = 'badge';
   } else if (st) {
     badge.textContent = STATE_TEXT[st.state] || '-';
     badge.className = 'badge' + (st.state === LOG_STATE.recording ? ' rec' : st.state === LOG_STATE.idle ? '' : ' busy');
   }
+
+  // ON / OFF のスイッチ (HOFF01 の本体だけ)
+  const hasSwitch = isConnected() && !!chars.logEnable;
+  $('bbEnableRow').hidden = !hasSwitch;
+  if (hasSwitch && st) $('bbEnable').checked = st.enabled;
+  $('bbEnable').disabled = !hasSwitch || !!bb.xfer || bb.enableBusy;
 
   if (st) {
     const samples = Math.max(0, Math.floor((st.bytes - LOG_HEADER_SIZE) / LOG_SAMPLE_SIZE));
@@ -65,11 +74,13 @@ function bbUpdateUI() {
     $('bbStartedWrap').hidden = !(st.startTime && st.bytes > LOG_HEADER_SIZE);
     if (st.startTime) $('bbStarted').textContent = fmtDateTime(new Date(st.startTime * 1000));
     if (st.state === LOG_STATE.disabled) $('bbNote').textContent = '記録用のフラッシュが見つかりません（シリアルモニタの External flash ID を確認してください）。';
+    else if (bbIsOff()) $('bbNote').textContent = 'ブラックボックスは OFF です。上のスイッチで ON にすると記録できます（ON / OFF は本体に保存されます）。前に記録したデータは OFF のままでも読み込めます。';
+    else $('bbNote').textContent = BB_NOTE;
   }
 
   const state = st ? st.state : -1;
   const busy = !!bb.xfer;
-  $('bbStart').disabled = !conn || busy || state !== LOG_STATE.idle;
+  $('bbStart').disabled = !conn || busy || state !== LOG_STATE.idle || bbIsOff();
   $('bbStop').disabled = !conn || state !== LOG_STATE.recording;
   $('bbDownload').disabled = !conn || busy || state !== LOG_STATE.idle || !st || st.bytes <= LOG_HEADER_SIZE;
   $('bbSave').disabled = !bb.raw;
@@ -84,8 +95,32 @@ function parseStatus(dv) {
     capacity: dv.getUint32(8, true),
     dropped: dv.getUint32(12, true),
     startTime: dv.byteLength >= 20 ? dv.getUint32(16, true) : 0,   // 記録開始の日時 (UNIX 秒)
+    enabled: dv.getUint8(1) === 1,   // HOFF01: ブラックボックスの ON / OFF (XIAO 版は使わない)
   };
 }
+
+// HOFF01 の本体で、ブラックボックスが OFF になっているか (XIAO 版はいつも使える)
+function bbIsOff() {
+  return isConnected() && !!chars.logEnable && !!bb.status && !bb.status.enabled;
+}
+
+const BB_NOTE = $('bbNote').textContent;   // ふだんの説明 (index.html に書いてある)
+
+// ON / OFF のスイッチ: 本体に書き込むと、本体がすぐ保存する
+$('bbEnable').addEventListener('change', async () => {
+  const on = $('bbEnable').checked;
+  bb.enableBusy = true;
+  bbUpdateUI();
+  try {
+    await enqueueOp(() => chars.logEnable.writeValueWithResponse(f32(on ? 1 : 0)));
+    showToast(on ? 'ブラックボックスを ON にしました' : 'ブラックボックスを OFF にしました');
+  } catch (e) {
+    showToast('切り替えられませんでした', 'ng');
+  } finally {
+    bb.enableBusy = false;
+    bbUpdateUI();
+  }
+});
 
 function onLogStatus() {
   bbUpdateUI();

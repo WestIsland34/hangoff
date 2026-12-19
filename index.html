@@ -167,6 +167,8 @@
   }
   .badge.rec { background: var(--ng); color: #fff; }
   .badge.busy { background: var(--accent); color: var(--accent-text); }
+  .bb-enable { display: flex; align-items: center; gap: 8px; margin: 10px 0 0; font-weight: 600; }
+  .bb-enable input { width: 20px; height: 20px; accent-color: var(--accent); }
   .big-time { font-size: 32px; font-weight: 700; font-variant-numeric: tabular-nums; margin: 6px 0 2px; }
   .big-time small { font-size: 15px; color: var(--muted); font-weight: 600; }
   .bar { height: 10px; background: var(--line); border-radius: 999px; overflow: hidden; margin: 8px 0; }
@@ -316,7 +318,7 @@
 
   <!-- ===== 本体のアップデート ===== -->
   <section id="update" hidden>
-    <div class="card">
+    <div class="card" id="upXiao">
       <h2>本体のプログラム</h2>
       <div class="vers">
         <div><span>本体（接続中）</span><b id="upBoard">-</b></div>
@@ -327,7 +329,21 @@
       <p class="note">パソコン（Windows / Mac）で行います。設定・基準姿勢・記録したデータは消えません。</p>
     </div>
 
-    <div class="card">
+    <div class="card" id="upHoff" hidden>
+      <h2>HOFF01 の本体のプログラム</h2>
+      <div class="vers">
+        <div><span>本体（接続中）</span><b id="upBoardH">-</b></div>
+      </div>
+      <p class="note">HOFF01（専用基板）は、XIAO 用のファイル（.uf2）では書き込めません。基板の J3 に USB シリアル変換をつなぎ、パソコンの Arduino IDE で書き込みます。設定・基準姿勢は消えません。</p>
+      <ol class="steps">
+        <li>J3 の <b>TX・RX・G</b> を USB シリアル変換の <b>RX・TX・GND</b> につなぎます（TX と RX は入れ違い）。</li>
+        <li>J3 の <b>BT と G をつないだまま</b>、受信機（J1）から電源を入れます。<span class="hint">書き込みを待つ状態で起動します。</span></li>
+        <li>Arduino IDE で <b>HOFF01.ino</b> を開き、ボード「ESP32H2 Dev Module」とポートを選んで書き込みます。</li>
+        <li>BT と G を外して電源を入れ直し、このページで「接続」を押して版を確かめます。</li>
+      </ol>
+    </div>
+
+    <div class="card" id="upXiaoSteps">
       <h2>書き込み方</h2>
       <ol class="steps">
         <li>上の「ダウンロード」を押して、<b>HangOff-v○○.uf2</b> を保存します。</li>
@@ -476,6 +492,7 @@
     <div class="bb-top">
       <div class="card">
         <div class="row"><h2 class="grow" style="margin:0">記録</h2><span id="bbState" class="badge">未接続</span></div>
+        <label class="bb-enable" id="bbEnableRow" hidden><input type="checkbox" id="bbEnable"> ブラックボックスを使う</label>
         <div class="big-time"><span id="bbTime">--:--</span> <small>/ <span id="bbCap">--:--</span></small></div>
         <div class="bar" id="bbBar"><div></div></div>
         <div class="kv">
@@ -488,7 +505,7 @@
           <button id="bbStart" class="primary">● 記録開始</button>
           <button id="bbStop">■ 記録停止</button>
         </div>
-        <p class="note" id="bbNote">最大 約29分 記録できます。バイクをまっすぐ立てて止めた状態で始めてください。記録は電源を切っても残ります（記録中に電源を切った場合も、直前の十数秒を除いて残ります）。新しく記録を始めると、前の記録は上書きされます。</p>
+        <p class="note" id="bbNote">右上の時間まで記録できます（XIAO の本体は約29分、HOFF01 は約20分）。バイクをまっすぐ立てて止めた状態で始めてください。記録は電源を切っても残ります（記録中に電源を切った場合も、直前の十数秒を除いて残ります）。新しく記録を始めると、前の記録は上書きされます。</p>
       </div>
 
       <div class="card">

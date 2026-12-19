@@ -5,7 +5,7 @@
 // =====================================================================
 
 // 画面の版。ファイルを変えたら上げる (sw.js の CACHE も合わせて上げる)
-const APP_VERSION = '2.9.3';
+const APP_VERSION = '2.10';
 
 const uuid = n => `a7c3${n}-5b1e-4d6a-9f2e-3c8b1d0e7a51`;
 const SERVICE = uuid('0000');
@@ -44,6 +44,7 @@ const LOG_STATUS_UUID = uuid('0031');
 const LOG_DATA_UUID   = uuid('0032');
 const CMD = { save: 1, level: 2, defaults: 3, reference: 4, info: 5 };
 const DEBUG_UUID = uuid('0041');   // デバッグモニター (古いファームウェアには無い)
+const LOG_ENABLE_UUID = uuid('0012');   // ブラックボックスの ON / OFF (HOFF01 の本体だけ)
 const RESULT = { saveOk: 1, saveFail: 2, refMoved: 3 };
 
 const $ = id => document.getElementById(id);
@@ -59,10 +60,14 @@ async function readFirmwareVersion(service) {
     try { ver = new TextDecoder().decode(await ch.readValue()).replace(/\0+$/, ''); } catch {}
   }
   boardFw = ver || '2.3';
-  $('fwVer').textContent = ver ? `本体 v${ver}` : '本体 v2.3以前';
+  $('fwVer').textContent = ver ? `本体 ${fwLabel(ver)}` : '本体 v2.3以前';
   $('fwVer').hidden = false;
   updateFwUI();
 }
+
+// HOFF01 (専用基板、ESP32-H2) の本体は版の頭に H が付く ('H1.0' など)。XIAO 版とは書き込み方もファイルも違う
+const isHoff = () => !!boardFw && /^H/i.test(boardFw);
+const fwLabel = v => /^H/i.test(v) ? `HOFF01 v${v.slice(1)}` : `v${v}`;
 
 // ---- 本体のアップデート ----
 // web/firmware/latest.json に最新の版とファイル名がある (tools/build-firmware.ps1 が作る)
@@ -88,7 +93,12 @@ async function loadLatestFirmware() {
 
 function updateFwUI() {
   const dl = $('upDownload');
-  $('upBoard').textContent = boardFw ? (boardFw === '2.3' ? 'v2.3以前' : `v${boardFw}`) : '未接続';
+  $('upBoard').textContent = boardFw ? (boardFw === '2.3' ? 'v2.3以前' : fwLabel(boardFw)) : '未接続';
+  // HOFF01 は XIAO 用のファイル (.uf2) を使わない。書き込み方の説明を入れ替える
+  const hoff = isHoff();
+  $('upXiao').hidden = $('upXiaoSteps').hidden = hoff;
+  $('upHoff').hidden = !hoff;
+  $('upBoardH').textContent = $('upBoard').textContent;
   if (latestFw) {
     $('upLatest').textContent = `v${latestFw.version}`;
     dl.href = `firmware/${latestFw.file}`;
@@ -103,7 +113,7 @@ function updateFwUI() {
   }
 
   const st = $('upState');
-  const newer = latestFw && boardFw && compareVersion(latestFw.version, boardFw) > 0;
+  const newer = !hoff && latestFw && boardFw && compareVersion(latestFw.version, boardFw) > 0;
   if (!boardFw) { st.textContent = '本体の版を確かめるには「接続」を押してください。'; st.className = 'up-state'; }
   else if (!latestFw) { st.textContent = ''; st.className = 'up-state'; }
   else if (newer) { st.textContent = `新しい版 v${latestFw.version} があります。下の手順で書き込んでください。`; st.className = 'up-state new'; }
@@ -222,7 +232,7 @@ function showValue(p, v) {
 // 比率の決め方に合わせて、受信機の設定欄を出したり隠したりする
 function updateSourceUI() {
   const hasPwm = !!chars.source;
-  const hasPot = !!chars.potRatioLow;   // ボリュームは本体 v2.9 以降
+  const hasPot = !!chars.potRatioLow && !isHoff();   // ボリュームは本体 v2.9 以降 (HOFF01 には無い)
   const src = Math.round(values.source || 0);
   const pwm = hasPwm && src === SOURCE.pwm;
   const pot = hasPot && src === SOURCE.pot;
@@ -232,6 +242,7 @@ function updateSourceUI() {
   $('source').classList.toggle('two', !hasPot);
   $('sourceHint').textContent = hasPot
     ? '「受信機」はプロポのダイヤルやスイッチ（D10）、「ボリューム」は本体につないだつまみ（A1）で比率を変えます。'
+    : isHoff() ? '「受信機」にすると、プロポのダイヤルやスイッチで比率を変えられます（HOFF01 の J1 につないだ受信機の信号）。'
     : '「受信機」にすると、プロポのダイヤルやスイッチで比率を変えられます（受信機の信号を D10 につなぎます）。';
   $('pwmGroup').hidden = !pwm;
   $('potGroup').hidden = !pot;
@@ -440,6 +451,7 @@ async function connect(dev) {
     chars.logCtrl   = await getOptional(service, LOG_CTRL_UUID);
     chars.logStatus = await getOptional(service, LOG_STATUS_UUID);
     chars.logData   = await getOptional(service, LOG_DATA_UUID);
+    chars.logEnable = await getOptional(service, LOG_ENABLE_UUID);
     // デバッグモニター (古いファームウェアには無い)
     at('デバッグモニター');
     chars.debug = await getOptional(service, DEBUG_UUID);
