@@ -5,7 +5,7 @@
 // =====================================================================
 
 // 画面の版。ファイルを変えたら上げる (sw.js の CACHE も合わせて上げる)
-const APP_VERSION = '2.10';
+const APP_VERSION = '2.11';
 
 const uuid = n => `a7c3${n}-5b1e-4d6a-9f2e-3c8b1d0e7a51`;
 const SERVICE = uuid('0000');
@@ -45,6 +45,7 @@ const LOG_DATA_UUID   = uuid('0032');
 const CMD = { save: 1, level: 2, defaults: 3, reference: 4, info: 5 };
 const DEBUG_UUID = uuid('0041');   // デバッグモニター (古いファームウェアには無い)
 const LOG_ENABLE_UUID = uuid('0012');   // ブラックボックスの ON / OFF (HOFF01 の本体だけ)
+const LED_TILT_OFF_UUID = uuid('0013');  // 傾きの LED 表示を止める 1 / 表示する 0 (HOFF01 の本体だけ)
 const RESULT = { saveOk: 1, saveFail: 2, refMoved: 3 };
 
 const $ = id => document.getElementById(id);
@@ -261,7 +262,27 @@ async function readAll() {
     const dv = await chars[p.id].readValue();
     showValue(p, dv.getFloat32(0, true));
   }
+  await readLedTilt();
 }
+
+// 傾きの LED 表示 (HOFF01 の本体だけ)。本体は「止める」を持つので、画面のチェックはその逆
+async function readLedTilt() {
+  $('ledTiltRow').hidden = !chars.ledTiltOff;
+  if (!chars.ledTiltOff) return;
+  const dv = await chars.ledTiltOff.readValue();
+  $('ledTilt').checked = dv.getFloat32(0, true) < 0.5;
+}
+$('ledTilt').addEventListener('change', async () => {
+  const on = $('ledTilt').checked;
+  if (!chars.ledTiltOff) return;
+  try {
+    await enqueueOp(() => chars.ledTiltOff.writeValueWithResponse(f32(on ? 0 : 1)));
+    showToast(on ? '傾きの LED 表示を ON にしました' : '傾きの LED 表示を OFF にしました');
+  } catch (e) {
+    $('ledTilt').checked = !on;
+    showToast('切り替えられませんでした', 'ng');
+  }
+});
 
 function onStatus(e) {
   const dv = e.target.value;
@@ -452,6 +473,7 @@ async function connect(dev) {
     chars.logStatus = await getOptional(service, LOG_STATUS_UUID);
     chars.logData   = await getOptional(service, LOG_DATA_UUID);
     chars.logEnable = await getOptional(service, LOG_ENABLE_UUID);
+    chars.ledTiltOff = await getOptional(service, LED_TILT_OFF_UUID);
     // デバッグモニター (古いファームウェアには無い)
     at('デバッグモニター');
     chars.debug = await getOptional(service, DEBUG_UUID);
